@@ -987,9 +987,18 @@ class UserService {
       const { username } = req.params;
       if (!username) throw new CustomError("Username is required", 400);
 
-      const member = await prisma.openMRSTeamMember.findFirst({
+      // The mobile app sometimes sends the OpenMRS team_member.identifier
+      // (username plus facility HFR code) instead of users.username.
+      let matchedBy = "username";
+      let member = await prisma.openMRSTeamMember.findFirst({
         where: { username },
       });
+      if (!member) {
+        member = await prisma.openMRSTeamMember.findUnique({
+          where: { identifier: username },
+        });
+        if (member) matchedBy = "identifier";
+      }
       if (!member) throw new CustomError("User not found", 404);
 
       // Check if the user has an active activation slug
@@ -1049,7 +1058,7 @@ class UserService {
       });
 
       // Log the password reset request
-      await ApiLogger.log(req, { statusCode: 200, body: { slug: resetToken, email: member.email } });
+      await ApiLogger.log(req, { statusCode: 200, body: { slug: resetToken, email: member.email, matchedBy } });
       console.log("🔄 Activation email resent successfully for slug: ", resetToken);
 
       return "Password reset email sent successfully";
