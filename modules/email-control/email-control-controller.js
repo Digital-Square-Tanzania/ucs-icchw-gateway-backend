@@ -3,6 +3,7 @@ import BaseResponse from "../../responders/base-responder.js";
 import CustomError from "../../utils/custom-error.js";
 import EmailService from "../../utils/email-service.js";
 import {
+  assertGmailSwitchPassword,
   emailProviderHealth,
   getEmailRuntime,
   recentEmailDispatches,
@@ -61,7 +62,7 @@ class EmailControlController {
 
   static async updateSettings(req, res, next) {
     try {
-      const { allowSending, provider } = req.body || {};
+      const { allowSending, provider, switchPassword } = req.body || {};
       if (allowSending !== undefined && typeof allowSending !== "boolean") {
         throw new CustomError("allowSending must be true or false.", 400);
       }
@@ -70,6 +71,10 @@ class EmailControlController {
       }
       if (allowSending === undefined && provider === undefined) {
         throw new CustomError("Nothing to update.", 400);
+      }
+      if (provider === "gmail") {
+        const current = await getEmailRuntime();
+        if (current.provider !== "gmail") assertGmailSwitchPassword(switchPassword);
       }
       const saved = await updateEmailRuntime({
         allowSending,

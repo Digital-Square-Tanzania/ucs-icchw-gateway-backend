@@ -276,7 +276,7 @@ class EmailService {
                 html: emailData.html || "",
               };
               const info = await gmailTransporter.sendMail(mailOptions);
-              console.log(" > ✉️ Email sent via Gmail fallback to", emailData.to);
+              console.log(" > ✉️ Email sent via Gmail fallback to", emailData.to, "(next attempt will try eGA again)");
               await recordEmailDispatch({
                 to: emailData.to,
                 subject: emailData.subject,

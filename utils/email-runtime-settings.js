@@ -1,5 +1,7 @@
+import crypto from "crypto";
 import prisma from "../config/prisma.js";
 import logger from "./logger.js";
+import CustomError from "./custom-error.js";
 
 const CACHE_MS = 2000;
 let cache = null;
@@ -31,6 +33,7 @@ export function emailProviderHealth() {
   return {
     gmailConfigured: gmailUser && gmailPass,
     egaConfigured: egaHost && (!authRequired || (egaUser && egaPass)),
+    gmailSwitchConfigured: present(process.env.EMAIL_PROVIDER_SWITCH_PASSWORD),
     gmailFrom: String(process.env.EMAIL_FROM || "iCCHW-WAJA").replace(/^["']|["']$/g, "").trim(),
     egaFromName: String(process.env.EGA_EMAIL_DISPLAY_NAME || "UCS System").replace(/^["']|["']$/g, "").trim(),
     egaHost: String(process.env.EGA_SMTP_HOST || "").replace(/^["']|["']$/g, "").trim() || null,
@@ -69,6 +72,29 @@ export async function getEmailRuntime() {
       envProvider: defaults.provider,
       persisted: false,
     };
+  }
+}
+
+function configuredSwitchPassword() {
+  return String(process.env.EMAIL_PROVIDER_SWITCH_PASSWORD || "").replace(/^["']|["']$/g, "").trim();
+}
+
+/**
+ * A standing switch to Gmail needs EMAIL_PROVIDER_SWITCH_PASSWORD.
+ * Returning to eGA does not. A failed eGA send may still use Gmail for that one message.
+ */
+export function assertGmailSwitchPassword(password) {
+  const expected = configuredSwitchPassword();
+  if (!expected) {
+    throw new CustomError(
+      "Full switch to Gmail is locked. Set EMAIL_PROVIDER_SWITCH_PASSWORD in the server environment.",
+      403
+    );
+  }
+  const given = crypto.createHash("sha256").update(String(password || "")).digest();
+  const wanted = crypto.createHash("sha256").update(expected).digest();
+  if (!crypto.timingSafeEqual(given, wanted)) {
+    throw new CustomError("Switch password is incorrect.", 403);
   }
 }
 
