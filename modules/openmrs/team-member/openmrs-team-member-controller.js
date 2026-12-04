@@ -1,5 +1,6 @@
 import TeamMemberService from "./openmrs-team-member-service.js";
 import BaseResponse from "../../../responders/base-responder.js";
+import CustomError from "../../../utils/custom-error.js";
 
 /*
  * Controller for handling team member related operations
@@ -50,6 +51,20 @@ class TeamMemberController {
       const createdMember = await TeamMemberService.createTeamMember(teamMemberData);
       return BaseResponse.success(res, "Team member created successfully", createdMember);
     } catch (error) {
+      next(error);
+    }
+  }
+
+  // Replace NIN and retire the previous value. Manager user comes from the gateway JWT.
+  static async updateTeamMemberNin(req, res, next) {
+    try {
+      const { uuid } = req.params;
+      const updated = await TeamMemberService.updateTeamMemberNin(uuid, req.body?.nin, req.user?.id);
+      return BaseResponse.success(res, "NIN updated.", updated);
+    } catch (error) {
+      if (error instanceof CustomError) {
+        return BaseResponse.error(res, error.message, error.statusCode || 400);
+      }
       next(error);
     }
   }

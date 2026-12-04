@@ -19,6 +19,7 @@ import mysqlClient from "../../utils/mysql-client.js";
 import { FfarsSignature } from "../../utils/ffars-signature.js";
 import prisma from "../../config/prisma.js";
 import UserService from "../user/user-service.js";
+import { formatNin, ninsMatch, normalizeHrhisPayloadNins } from "../../utils/nin-format.js";
 
 dotenv.config();
 
@@ -225,6 +226,9 @@ class GatewayService {
    * @returns {Promise<{ message: string, nin: string, personUuid: string, updatedFields: string[], fieldChanges: Object, member: Object }>}
    */
   static async applyChwDemographicUpdate(req, res, next, chw, teamMember, { skipSideEffects = false } = {}) {
+    const canonicalNin = formatNin(chw.NIN);
+    if (canonicalNin) chw.NIN = canonicalNin;
+
     const teamMemberDetails = await openmrsApiClient.get(`team/teammember/${teamMember.openMrsUuid}`, {
       v: "custom:(uuid,person:(uuid))",
     });
@@ -243,6 +247,29 @@ class GatewayService {
     const personUpdatePayload = {};
     const updatedFields = [];
     const fieldChanges = {};
+
+    if (canonicalNin && ninsMatch(teamMember.NIN, canonicalNin)) {
+      const ninAttributeTypeUuid = process.env.NIN_ATTRIBUTE_TYPE_UUID;
+      const existingNinAttr = ninAttributeTypeUuid
+        ? (existingPerson.attributes || []).find((attr) => attr.attributeType?.uuid === ninAttributeTypeUuid && !attr.voided)
+        : null;
+      const openMrsNin = existingNinAttr?.value?.trim() || null;
+      const localNin = teamMember.NIN?.trim() || null;
+      const openMrsNeedsDashes = Boolean(openMrsNin && openMrsNin !== canonicalNin);
+      const localNeedsDashes = Boolean(localNin && localNin !== canonicalNin);
+
+      if (openMrsNeedsDashes) {
+        await GatewayService.upsertPersonAttribute(personUuid, existingPerson, ninAttributeTypeUuid, canonicalNin, "NIN");
+      }
+      if (localNeedsDashes || openMrsNeedsDashes) {
+        await TeamMemberRepository.alignNinFormatting(teamMember, canonicalNin);
+      }
+      if (localNeedsDashes) {
+        updatedFields.push("NIN");
+        GatewayService.recordFieldChange(fieldChanges, "NIN", localNin, canonicalNin);
+        teamMember.NIN = canonicalNin;
+      }
+    }
     const emailAttributeTypeUuid = process.env.EMAIL_ATTRIBUTE_TYPE_UUID || "c60b17ba-1c41-454b-89a1-6c329c75417e";
     const phoneNumberAttributeTypeUuid = process.env.PHONE_NUMBER_ATTRIBUTE_TYPE_UUID || "c1aa993d-251b-4295-9e58-4c5d8a73397e";
     let currentUsername = teamMember.username;
@@ -474,6 +501,7 @@ class GatewayService {
     let newPerson = null;
     try {
       const payload = req.body;
+      normalizeHrhisPayloadNins(payload);
       GatewayValidator.validateChwDemographics(payload);
 
       const chw = payload.message.body[0];
@@ -656,6 +684,7 @@ class GatewayService {
   static async updateChwDemographics(req, res, next) {
     try {
       const payload = req.body;
+      normalizeHrhisPayloadNins(payload);
 
       // Validate the payload
       GatewayValidator.validateChwDemographicUpdate(payload);
@@ -720,6 +749,7 @@ class GatewayService {
     console.log("🔄 Changing CHW Duty Station...");
     try {
       const payload = req.body;
+      normalizeHrhisPayloadNins(payload);
 
       // Validate payload (e.g., NIN and new HFR code)
       GatewayValidator.validateChwDutyStationChange(payload);

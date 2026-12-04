@@ -31,6 +31,7 @@ model User {
   BlacklistedToken BlacklistedToken[]
   UserToken        UserToken?
   passwordResets   ManagerPasswordReset[]
+  ninHistoryUpdates TeamMemberNinHistory[]
   role             Role               @relation(fields: [roleId], references: [id])
 
   @@index([email])
@@ -269,6 +270,7 @@ model OpenMRSTeamMember {
   updatedAt           DateTime           @default(now()) @updatedAt @map("updated_at")
   AccountActivation   AccountActivation? @relation(fields: [accountActivationId], references: [id])
   accountActivationId Int?
+  ninHistory          TeamMemberNinHistory[]
 
   @@map("openmrs_team_members")
 }
@@ -541,4 +543,23 @@ model ManagerPasswordReset {
 
   @@index([userId])
   @@map("manager_password_resets")
+}
+
+/// Current and retired NINs for a CHW. Retired rows are the voided values.
+model TeamMemberNinHistory {
+  id              String    @id @default(uuid())
+  teamMemberId    String    @map("team_member_id")
+  nin             String
+  voided          Boolean   @default(false)
+  voidReason      String?   @map("void_reason")
+  replacedByNin   String?   @map("replaced_by_nin")
+  updatedByUserId String?   @map("updated_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  retiredAt       DateTime? @map("retired_at")
+  teamMember      OpenMRSTeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+  updatedBy       User?     @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([teamMemberId, voided])
+  @@index([nin])
+  @@map("team_member_nin_history")
 }

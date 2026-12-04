@@ -2,6 +2,7 @@ import prisma from "../../../config/prisma.js";
 import CustomError from "../../../utils/custom-error.js";
 import openmrsApiClient from "../../../utils/openmrs-api-client.js";
 import { buildUsernameAndNameSearchWhere } from "../../../utils/user-search.js";
+import { formatNin, ninDigits, ninLookupVariants } from "../../../utils/nin-format.js";
 
 class TeamMemberRepository {
   /**
@@ -245,13 +246,197 @@ class TeamMemberRepository {
   }
 
   /**
-   * Get team member by NIN
-   * @param {string} nin - Team member NIN
-   * @returns {Promise<Object>} - Team member object
+   * Find a CHW by NIN. Dashed and undashed forms of the same 20 digits match.
+   * @param {string} nin
    */
   static async getTeamMemberByNin(nin) {
-    return prisma.openMRSTeamMember.findFirst({
-      where: { NIN: nin },
+    const variants = ninLookupVariants(nin);
+    if (variants.length) {
+      const matches = await prisma.openMRSTeamMember.findMany({
+        where: { NIN: { in: variants } },
+      });
+      if (matches.length) {
+        const canonical = formatNin(nin);
+        return matches.find((member) => member.NIN === canonical) || matches[0];
+      }
+    }
+
+    const digits = ninDigits(nin);
+    if (digits.length !== 20) return null;
+
+    const rows = await prisma.$queryRaw`
+      SELECT id FROM openmrs_team_members
+      WHERE regexp_replace(COALESCE(nin, ''), '[^0-9]', '', 'g') = ${digits}
+      LIMIT 1
+    `;
+    const id = rows?.[0]?.id;
+    if (!id) return null;
+    return prisma.openMRSTeamMember.findUnique({ where: { id } });
+  }
+
+  static async listNinHistory(teamMemberId) {
+    if (!teamMemberId) return [];
+    return prisma.teamMemberNinHistory.findMany({
+      where: { teamMemberId },
+      orderBy: [{ voided: "asc" }, { retiredAt: "desc" }, { createdAt: "desc" }],
+      include: {
+        updatedBy: { select: { email: true, firstName: true, lastName: true } },
+      },
+    });
+  }
+
+  /**
+   * Persist the dashed NIN when the stored value is the same 20 digits without dashes.
+   * Also retargets activation rows, the local person-attribute cache, and username counters.
+   */
+  static async alignNinFormatting(teamMember, canonicalNin) {
+    if (!teamMember?.id || !canonicalNin) return;
+    const variants = ninLookupVariants(canonicalNin).filter((value) => value !== canonicalNin);
+    if (!variants.length) return;
+
+    await prisma.$transaction(async (tx) => {
+      if (teamMember.NIN && teamMember.NIN !== canonicalNin && ninDigits(teamMember.NIN) === ninDigits(canonicalNin)) {
+        await tx.openMRSTeamMember.update({
+          where: { id: teamMember.id },
+          data: { NIN: canonicalNin },
+        });
+      }
+
+      if (teamMember.userUuid) {
+        await tx.accountActivation.updateMany({
+          where: { userUuid: teamMember.userUuid, nin: { in: variants } },
+          data: { nin: canonicalNin },
+        });
+      }
+
+      if (teamMember.personUuid) {
+        await tx.openMRSPersonAttribute.updateMany({
+          where: { personUuid: teamMember.personUuid, attributeValue: { in: variants } },
+          data: { attributeValue: canonicalNin },
+        });
+      }
+
+      const counters = await tx.openMRSUsernameCounter.findMany({
+        where: { NIN: { in: [...variants, canonicalNin] } },
+      });
+      const stray = counters.filter((row) => row.NIN !== canonicalNin);
+      if (!stray.length) return;
+
+      const maxCounter = counters.reduce((max, row) => Math.max(max, Number(row.counter) || 0), 0);
+      await tx.openMRSUsernameCounter.deleteMany({
+        where: { NIN: { in: stray.map((row) => row.NIN) } },
+      });
+      await tx.openMRSUsernameCounter.upsert({
+        where: { NIN: canonicalNin },
+        update: { counter: maxCounter, updatedAt: new Date() },
+        create: { NIN: canonicalNin, counter: maxCounter || 1 },
+      });
+    });
+  }
+
+  /**
+   * Point the CHW at a new NIN and retire the previous value.
+   * @param {Object} params
+   * @param {Object} params.teamMember
+   * @param {string} params.canonicalNin
+   * @param {string} params.managerUserId
+   * @param {string} params.voidReason
+   */
+  static async replaceTeamMemberNin({ teamMember, canonicalNin, managerUserId, voidReason }) {
+    const previous = teamMember.NIN?.trim() || null;
+    const previousVariants = previous ? ninLookupVariants(previous) : [];
+    const now = new Date();
+
+    return prisma.$transaction(async (tx) => {
+      await tx.openMRSTeamMember.update({
+        where: { id: teamMember.id },
+        data: { NIN: canonicalNin, updatedAt: now },
+      });
+
+      if (teamMember.userUuid) {
+        await tx.accountActivation.updateMany({
+          where: { userUuid: teamMember.userUuid },
+          data: { nin: canonicalNin },
+        });
+      }
+
+      if (teamMember.personUuid) {
+        const ninType = process.env.NIN_ATTRIBUTE_TYPE_UUID;
+        await tx.openMRSPersonAttribute.updateMany({
+          where: {
+            personUuid: teamMember.personUuid,
+            OR: [
+              { attributeName: { in: ["NIN", "nin"] } },
+              ...(ninType ? [{ attributeTypeUuid: ninType }] : []),
+            ],
+          },
+          data: { attributeValue: canonicalNin },
+        });
+      }
+
+      const counterKeys = [...new Set([...previousVariants, ...ninLookupVariants(canonicalNin)])];
+      if (counterKeys.length) {
+        const counters = await tx.openMRSUsernameCounter.findMany({
+          where: { NIN: { in: counterKeys } },
+        });
+        if (counters.length) {
+          const maxCounter = counters.reduce((max, row) => Math.max(max, Number(row.counter) || 0), 0);
+          await tx.openMRSUsernameCounter.deleteMany({
+            where: { NIN: { in: counterKeys.filter((value) => value !== canonicalNin) } },
+          });
+          await tx.openMRSUsernameCounter.upsert({
+            where: { NIN: canonicalNin },
+            update: { counter: maxCounter, updatedAt: now },
+            create: { NIN: canonicalNin, counter: maxCounter || 1 },
+          });
+        }
+      }
+
+      const digitsChanged = previous && ninDigits(previous) !== ninDigits(canonicalNin);
+      if (digitsChanged) {
+        const activeRows = await tx.teamMemberNinHistory.findMany({
+          where: { teamMemberId: teamMember.id, voided: false },
+        });
+        const alreadyTracked = activeRows.some((row) => ninDigits(row.nin) === ninDigits(previous));
+
+        if (activeRows.length) {
+          await tx.teamMemberNinHistory.updateMany({
+            where: { teamMemberId: teamMember.id, voided: false },
+            data: {
+              voided: true,
+              voidReason,
+              replacedByNin: canonicalNin,
+              updatedByUserId: managerUserId,
+              retiredAt: now,
+            },
+          });
+        }
+
+        if (!alreadyTracked) {
+          await tx.teamMemberNinHistory.create({
+            data: {
+              teamMemberId: teamMember.id,
+              nin: formatNin(previous) || previous,
+              voided: true,
+              voidReason,
+              replacedByNin: canonicalNin,
+              updatedByUserId: managerUserId,
+              retiredAt: now,
+            },
+          });
+        }
+      }
+
+      await tx.teamMemberNinHistory.create({
+        data: {
+          teamMemberId: teamMember.id,
+          nin: canonicalNin,
+          voided: false,
+          updatedByUserId: managerUserId,
+        },
+      });
+
+      return tx.openMRSTeamMember.findUnique({ where: { id: teamMember.id } });
     });
   }
 
@@ -333,10 +518,18 @@ class TeamMemberRepository {
    * @returns {Promise<Object>} - Username counter object
    */
   static async getUsernameCounterByNin(nin) {
-    return prisma.openMRSUsernameCounter.findFirst({
-      where: { NIN: nin },
-      select: { counter: true },
+    const variants = ninLookupVariants(nin);
+    if (!variants.length) return null;
+
+    const rows = await prisma.openMRSUsernameCounter.findMany({
+      where: { NIN: { in: variants } },
+      select: { counter: true, NIN: true },
     });
+    if (!rows.length) return null;
+
+    const canonical = formatNin(nin);
+    const preferred = rows.find((row) => row.NIN === canonical) || rows[0];
+    return { counter: preferred.counter };
   }
 
   /**
@@ -346,18 +539,38 @@ class TeamMemberRepository {
    * @returns {Promise<Object>} - Updated or created username counter object
    */
   static async updateUsernameCounterStats(nin, counter) {
-    return prisma.openMRSUsernameCounter.upsert({
-      where: {
-        NIN: nin,
-      },
-      update: {
-        counter: parseInt(counter),
-        updatedAt: new Date(),
-      },
-      create: {
-        NIN: nin,
-        counter: 1,
-      },
+    const canonical = formatNin(nin) || nin;
+    const variants = ninLookupVariants(nin);
+    const existing = variants.length
+      ? await prisma.openMRSUsernameCounter.findMany({ where: { NIN: { in: variants } } })
+      : [];
+    const keeper = existing.find((row) => row.NIN === canonical) || existing[0];
+    const value = parseInt(counter, 10);
+
+    if (!keeper) {
+      return prisma.openMRSUsernameCounter.create({
+        data: { NIN: canonical, counter: 1 },
+      });
+    }
+
+    if (keeper.NIN !== canonical) {
+      const clash = existing.find((row) => row.NIN === canonical);
+      if (clash) {
+        await prisma.openMRSUsernameCounter.delete({ where: { NIN: keeper.NIN } });
+        return prisma.openMRSUsernameCounter.update({
+          where: { NIN: canonical },
+          data: { counter: value, updatedAt: new Date() },
+        });
+      }
+      return prisma.openMRSUsernameCounter.update({
+        where: { NIN: keeper.NIN },
+        data: { NIN: canonical, counter: value, updatedAt: new Date() },
+      });
+    }
+
+    return prisma.openMRSUsernameCounter.update({
+      where: { NIN: canonical },
+      data: { counter: value, updatedAt: new Date() },
     });
   }
 

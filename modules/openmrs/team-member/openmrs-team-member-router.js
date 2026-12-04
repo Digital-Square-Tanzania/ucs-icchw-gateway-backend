@@ -46,6 +46,12 @@ router.post(
   TeamMemberController.syncLocalTeamMembersAsync
 );
 router.put("/:uuid", ...openMrsCreate, TeamMemberController.updateTeamMember);
+router.post(
+  "/:uuid/nin",
+  AuthMiddleware.authenticate,
+  AuthMiddleware.authorizeRoles("UCS_DEVELOPER", "MOH_ADMIN"),
+  TeamMemberController.updateTeamMemberNin
+);
 router.get("/:uuid", ...openMrsView, TeamMemberController.getTeamMemberByUuid);
 router.delete("/person/:maxPersonId", AuthMiddleware.authenticate, AuthMiddleware.authorizeRoles("UCS_DEVELOPER"), TeamMemberController.deletePerson);
 

@@ -17,8 +17,57 @@ import {
   extractPersonContactAttributes,
   genderToSexLabel,
 } from "../../../utils/person-attribute-helper.js";
+import { displayNin, formatNin, ninDigits, ninsMatch } from "../../../utils/nin-format.js";
+import ExtractDateFromNIN from "../../../utils/extract-date-from-nin.js";
 
 dotenv.config();
+
+function assertOpenMrs(response, action) {
+  if (!response || response.isAxiosError || response.response) {
+    const message = response?.response?.data?.error?.message || response?.message || "Unknown OpenMRS error";
+    throw new CustomError(`${action}: ${message}`, response?.response?.status || 500);
+  }
+  return response;
+}
+
+function managerLabel(user) {
+  if (!user) return null;
+  const email = String(user.email || "").trim();
+  if (email) return email;
+  const name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
+  return name || null;
+}
+
+function buildNinRows(currentNin, history) {
+  const current = displayNin(currentNin);
+  const active = (history || []).find((row) => !row.voided && current && ninDigits(row.nin) === ninDigits(current));
+  const rows = [];
+  if (current) {
+    rows.push({
+      nin: current,
+      voided: false,
+      updatedBy: managerLabel(active?.updatedBy),
+      updatedAt: active?.createdAt || null,
+      retiredAt: null,
+    });
+  }
+
+  const retired = (history || [])
+    .filter((row) => row.voided)
+    .filter((row) => !current || ninDigits(row.nin) !== ninDigits(current))
+    .sort((a, b) => new Date(b.retiredAt || b.createdAt) - new Date(a.retiredAt || a.createdAt));
+
+  for (const row of retired) {
+    rows.push({
+      nin: displayNin(row.nin) || row.nin,
+      voided: true,
+      updatedBy: managerLabel(row.updatedBy),
+      updatedAt: row.createdAt,
+      retiredAt: row.retiredAt,
+    });
+  }
+  return rows;
+}
 
 const TEAM_MEMBER_REPRESENTATION =
   "custom:(uuid,identifier,dateCreated,teamRole:(uuid,name),person:(id,uuid,gender,attributes:(uuid,display,value,voided,attributeType:(uuid,display)),preferredName:(givenName,middleName,familyName)),team:(uuid,teamName,teamIdentifier,location:(uuid,name,description)),locations:(uuid))";
@@ -73,7 +122,7 @@ class TeamMemberService {
         locationDescription: member.team?.location?.description || null,
         roleUuid: member.teamRole?.uuid || null,
         roleName: member.teamRole?.name || null,
-        NIN: nin,
+        NIN: displayNin(nin) || nin,
         email,
         phoneNumber,
         username: userDetails[0].username,
@@ -358,6 +407,8 @@ class TeamMemberService {
     const firstName = liveMember?.person?.preferredName?.givenName ?? teamMember.firstName;
     const middleName = liveMember?.person?.preferredName?.middleName ?? teamMember.middleName;
     const lastName = liveMember?.person?.preferredName?.familyName ?? teamMember.lastName;
+    const currentNin = displayNin(teamMember.NIN) || displayNin(liveContacts.nin) || teamMember.NIN || liveContacts.nin || null;
+    const ninHistory = await TeamMemberRepository.listNinHistory(teamMember.id);
 
     return {
       uuid: teamMember.openMrsUuid,
@@ -367,7 +418,8 @@ class TeamMemberService {
       firstName,
       middleName,
       lastName,
-      NIN: liveContacts.nin || teamMember.NIN,
+      NIN: currentNin,
+      nins: buildNinRows(currentNin, ninHistory),
       email: liveContacts.email || activationEmail || teamMember.email,
       phoneNumber: liveContacts.phoneNumber || activationPhone || teamMember.phoneNumber,
       activationEmail,
@@ -395,6 +447,104 @@ class TeamMemberService {
       createdAt: teamMember.createdAt,
       updatedAt: teamMember.updatedAt,
     };
+  }
+
+  /**
+   * Replace a CHW NIN. The previous value is voided in OpenMRS and kept as a retired row.
+   * @param {string} openMrsUuid
+   * @param {string} rawNin
+   * @param {string} managerUserId users.id of the gateway manager, not the OpenMRS user
+   */
+  static async updateTeamMemberNin(openMrsUuid, rawNin, managerUserId) {
+    if (!managerUserId) {
+      throw new CustomError("Manager user is required to update a NIN.", 401);
+    }
+
+    const canonical = formatNin(rawNin);
+    if (!canonical) {
+      throw new CustomError(
+        "NIN must be 20 digits in the form YYYYMMDD-XXXXX-XXXXX-XX. Dashes are optional.",
+        400
+      );
+    }
+
+    const teamMember = await TeamMemberRepository.findByUuid(openMrsUuid);
+    if (!teamMember) {
+      throw new CustomError("Team member not found.", 404);
+    }
+
+    if (teamMember.NIN && ninsMatch(teamMember.NIN, canonical)) {
+      throw new CustomError("That NIN is already the current one.", 400);
+    }
+
+    const taken = await TeamMemberRepository.getTeamMemberByNin(canonical);
+    if (taken && taken.id !== teamMember.id) {
+      throw new CustomError("This NIN is already assigned to another CHW.", 409);
+    }
+
+    const manager = await prisma.user.findUnique({
+      where: { id: managerUserId },
+      select: { id: true },
+    });
+    if (!manager) {
+      throw new CustomError("Manager user not found.", 401);
+    }
+
+    const personUuid = teamMember.personUuid;
+    if (!personUuid) {
+      throw new CustomError("This CHW has no OpenMRS person to update.", 400);
+    }
+
+    const ninType = process.env.NIN_ATTRIBUTE_TYPE_UUID;
+    if (!ninType) {
+      throw new CustomError("NIN attribute type UUID is not configured.", 500);
+    }
+
+    const existingPerson = await openmrsApiClient.get(`person/${personUuid}`, { v: "full" });
+    assertOpenMrs(existingPerson, `Unable to fetch person ${personUuid}`);
+
+    const oldAttributes = (existingPerson.attributes || []).filter(
+      (attr) => attr.attributeType?.uuid === ninType && !attr.voided && attr.uuid
+    );
+
+    const voidReason = "NIN replaced";
+    for (const attr of oldAttributes) {
+      const voided = await openmrsApiClient.post(`person/${personUuid}/attribute/${attr.uuid}`, {
+        voided: true,
+        voidReason,
+      });
+      assertOpenMrs(voided, `Unable to void previous NIN attribute ${attr.uuid}`);
+    }
+
+    try {
+      const created = await openmrsApiClient.post(`person/${personUuid}/attribute`, {
+        attributeType: ninType,
+        value: canonical,
+      });
+      assertOpenMrs(created, `Unable to save the new NIN for person ${personUuid}`);
+    } catch (error) {
+      for (const attr of oldAttributes) {
+        await openmrsApiClient.post(`person/${personUuid}/attribute/${attr.uuid}`, { voided: false });
+      }
+      throw error;
+    }
+
+    try {
+      const birthdate = ExtractDateFromNIN.extract(canonical);
+      const birthdateUpdate = await openmrsApiClient.post(`person/${personUuid}`, { birthdate });
+      assertOpenMrs(birthdateUpdate, `Unable to update birthdate from NIN for person ${personUuid}`);
+    } catch (error) {
+      console.warn(`⚠️ NIN saved but birthdate was not updated for person ${personUuid}:`, error.message);
+    }
+
+    await TeamMemberRepository.replaceTeamMemberNin({
+      teamMember,
+      canonicalNin: canonical,
+      managerUserId,
+      voidReason,
+    });
+
+    return TeamMemberService.getTeamMemberByUuid(openMrsUuid);
   }
 
   // Create a new team member in OpenMRS and in Postgres
@@ -485,7 +635,7 @@ class TeamMemberService {
         locationDescription: newTeamMemberDetails.team?.location?.description || null,
         roleUuid: newTeamMemberDetails.teamRole?.uuid || null,
         roleName: newTeamMemberDetails.teamRole?.name || null,
-        NIN: nin,
+        NIN: displayNin(nin) || nin,
         email,
         phoneNumber,
         createdAt: new Date(newTeamMemberDetails.dateCreated),

@@ -270,10 +270,16 @@ class HrhisDuplicateResolutionService {
         AND response->'body'->'message'->'body' IS NOT NULL
         AND (
           ${ninFilter}::text IS NULL
-          OR COALESCE(
-            request->'body'->'message'->'body'->0->>'NIN',
-            request->'body'->'message'->'body'->>'NIN'
-          ) = ${ninFilter}
+          OR regexp_replace(
+            COALESCE(
+              request->'body'->'message'->'body'->0->>'NIN',
+              request->'body'->'message'->'body'->>'NIN',
+              ''
+            ),
+            '[^0-9]',
+            '',
+            'g'
+          ) = regexp_replace(${ninFilter}, '[^0-9]', '', 'g')
         )
       ORDER BY "createdAt" ASC
       LIMIT 10000

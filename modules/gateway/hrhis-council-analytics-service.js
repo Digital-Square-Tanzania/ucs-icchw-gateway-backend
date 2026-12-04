@@ -5,6 +5,7 @@ import {
   hrhisApiLogCreatedAtFilter,
   parseHrhisAnalyticsLookback,
 } from "../../utils/hrhis-analytics-lookback.js";
+import { displayNin, ninGroupKey } from "../../utils/nin-format.js";
 
 const RECOVERY_SOURCE = "hrhis-location-recovery";
 const MAX_TABLE_ROWS = 500;
@@ -202,7 +203,7 @@ class HrhisCouncilAnalyticsService {
     // not hide a later failure, and a recoveredAt flag alone is not acceptance.
     const latestPeerByNin = new Map();
     const notePeerAttempt = (row, { recovered = false } = {}) => {
-      const nin = String(row.nin || "").trim();
+      const nin = ninGroupKey(row.nin);
       if (!nin) return;
       const accepted = recovered || isSuccess(row);
       const failed = isFailure(row);
@@ -215,7 +216,7 @@ class HrhisCouncilAnalyticsService {
       }
     };
     for (const row of liveRows) {
-      const nin = String(row.nin || "").trim();
+      const nin = ninGroupKey(row.nin);
       if (!nin) continue;
       ninCounts.set(nin, (ninCounts.get(nin) || 0) + 1);
       notePeerAttempt(row);
@@ -244,7 +245,7 @@ class HrhisCouncilAnalyticsService {
         logId: Number(row.id),
         logUuid: row.uuid,
         createdAt: row.createdAt,
-        nin: row.nin,
+        nin: displayNin(row.nin),
         name: chwDisplayName(chw),
         locationCode: row.location_code,
         facilityName: facilityNameFor(row, chw),
@@ -261,7 +262,7 @@ class HrhisCouncilAnalyticsService {
         logId: Number(row.id),
         logUuid: row.uuid,
         createdAt: row.createdAt,
-        nin: row.nin,
+        nin: displayNin(row.nin),
         name: chwDisplayName(chw),
         locationCode: row.location_code,
         facilityName: facilityNameFor(row, chw),
@@ -274,7 +275,7 @@ class HrhisCouncilAnalyticsService {
 
     const updatesByNin = new Map();
     for (const row of scopedInternal) {
-      const nin = String(row.nin || "").trim();
+      const nin = ninGroupKey(row.nin);
       if (!nin) continue;
       if (!updatesByNin.has(nin)) updatesByNin.set(nin, []);
       updatesByNin.get(nin).push(row);
@@ -295,7 +296,7 @@ class HrhisCouncilAnalyticsService {
           logId: Number(row.id),
           logUuid: row.uuid,
           createdAt: row.createdAt,
-          nin,
+          nin: displayNin(nin) || nin,
           name: chwDisplayName(chw),
           locationCode: row.location_code,
           facilityName: facilityNameFor(row, chw),
@@ -321,7 +322,7 @@ class HrhisCouncilAnalyticsService {
       .filter(([, count]) => count > 1)
       .map(([nin, submissionCount]) => {
         const rows = liveRows
-          .filter((r) => String(r.nin || "").trim() === nin)
+          .filter((r) => ninGroupKey(r.nin) === nin)
           .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
         const openCount = rows.filter((r) => !r.resolved_at).length;
         const resolvedCount = rows.length - openCount;
@@ -329,7 +330,7 @@ class HrhisCouncilAnalyticsService {
           ...new Set(rows.map((row) => facilityNameFor(row, extractChwFromRequest(row.request))).filter(Boolean)),
         ];
         return {
-          nin,
+          nin: displayNin(nin) || nin,
           submissionCount,
           openCount,
           resolvedCount,
