@@ -16,6 +16,7 @@ export const SETTINGS_TAB_PERMISSIONS = [
   "menu:users",
   "menu:settings",
   "menu:analytics",
+  "menu:audit",
 ];
 
 /** @typedef {'activations' | 'location-recovery' | 'maintenance' | 'rbac' | 'email-control'} SettingsTabId */

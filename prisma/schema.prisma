@@ -365,6 +365,31 @@ model ApiLog {
   @@map("api_logs")
 }
 
+/// One row per authenticated manager-app request. Partner calls are not stored here.
+model ManagerAuditEvent {
+  id         String   @id @default(uuid())
+  userId     String?  @map("user_id")
+  email      String
+  name       String?
+  role       String?
+  method     String
+  path       String
+  action     String
+  statusCode Int      @map("status_code")
+  result     String   @db.VarChar(500)
+  ip         String?
+  durationMs Int?     @map("duration_ms")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([email])
+  @@index([role])
+  @@index([action])
+  @@index([statusCode])
+  @@map("manager_audit_events")
+}
+
 /// One row per inbound FFARS or HRHIS call. Analytics reads this instead of scanning api_logs JSON.
 model PartnerApiCall {
   id              Int      @id @default(autoincrement())

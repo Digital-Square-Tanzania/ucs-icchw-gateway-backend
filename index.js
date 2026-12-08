@@ -25,7 +25,9 @@ import DHIS2Router from "./modules/dhis2/dhis2-router.js";
 import DashboardRouter from "./modules/dashboard/dashboard-router.js";
 import GatewayRouter from "./modules/gateway/gateway-router.js";
 import RbacRouter from "./modules/rbac/rbac-router.js";
+import AuditRouter from "./modules/audit/audit-router.js";
 import SecurityMiddleware from "./middlewares/security-middleware.js";
+import { managerAuditMiddleware } from "./middlewares/manager-audit-middleware.js";
 import resendActivationCron from "./utils/resend-activation-cron.js";
 
 class AppServer {
@@ -46,6 +48,7 @@ class AppServer {
     this.app.disable("x-powered-by");
     this.app.use(express.json());
     this.app.use(express.urlencoded({ extended: false }));
+    this.app.use(managerAuditMiddleware);
     this.app.use(cookieParser());
     this.app.use(cors());
     // this.app.use(SecurityMiddleware.applyHelmet());
@@ -92,6 +95,7 @@ class AppServer {
     this.app.use("/api/v1/dashboard", DashboardRouter);
     this.app.use("/api/v1/gateway", GatewayRouter);
     this.app.use("/api/v1/rbac", RbacRouter);
+    this.app.use("/api/v1/audit", AuditRouter);
 
     // default route for the API
     this.app.get("/", (req, res, next) => {

@@ -33,6 +33,7 @@ const PERMISSION_META = {
   "users:tab:manager:update": "Users tab: Manager update",
   "menu:settings": "Nav: Settings",
   "menu:analytics": "Nav: Analytics",
+  "menu:audit": "Nav: Audit",
   "analytics:tab:hrhis": "Analytics tab: HRHIS",
   "analytics:tab:ffars": "Analytics tab: FFARS",
 };
@@ -41,6 +42,7 @@ const DEFAULT_MENUS = [
   { label: "Dashboard", path: "/dashboard", icon: "dashboard", order: 10 },
   { label: "Users", path: "/users", icon: "users", order: 20 },
   { label: "Analytics", path: "/analytics", icon: "chart", order: 30 },
+  { label: "Audit", path: "/audit", icon: "audit", order: 35 },
   { label: "Settings", path: "/settings", icon: "settings", order: 40 },
 ];
 
@@ -124,7 +126,7 @@ class PermissionSeeder {
     }
 
     if (mohAdmin) {
-      const mohCodes = ["settings:manage", "settings:tab:email-control", "dashboard:sync:dhis2", ...ANALYTICS_TAB_PERMISSIONS, ...USER_TAB_PERMISSIONS];
+      const mohCodes = ["settings:manage", "settings:tab:email-control", "dashboard:sync:dhis2", "menu:audit", ...ANALYTICS_TAB_PERMISSIONS, ...USER_TAB_PERMISSIONS];
       const mohPermIds = permissions.filter((p) => mohCodes.includes(p.code)).map((p) => p.id);
       await assignAllPermissions(mohAdmin.id, mohPermIds);
       for (const menu of menus) {

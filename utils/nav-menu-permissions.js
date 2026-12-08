@@ -4,6 +4,7 @@ export const MENU_PATH_BY_PERMISSION_CODE = {
   "menu:users": "/users",
   "menu:analytics": "/analytics",
   "menu:settings": "/settings",
+  "menu:audit": "/audit",
 };
 
 export function menuPathsFromPermissionCodes(codes = []) {
