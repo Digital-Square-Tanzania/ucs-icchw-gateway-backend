@@ -40,7 +40,11 @@ class EmailControlController {
     try {
       const [runtime, activity, stats] = await Promise.all([
         getEmailRuntime(),
-        recentEmailDispatches({ page: req.query?.page, pageSize: req.query?.pageSize }),
+        recentEmailDispatches({
+          page: req.query?.page,
+          pageSize: req.query?.pageSize,
+          email: req.query?.email,
+        }),
         activationSnapshot(),
       ]);
       return BaseResponse.success(res, "Email control loaded", {
@@ -53,6 +57,7 @@ class EmailControlController {
           pageSize: activity.pageSize,
           total: activity.total,
           totalPages: activity.totalPages,
+          email: activity.email,
         },
       });
     } catch (error) {

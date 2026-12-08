@@ -142,14 +142,17 @@ export async function recordEmailDispatch({ to, subject, provider, mode, detail 
   }
 }
 
-export async function recentEmailDispatches({ page = 1, pageSize = 20 } = {}) {
+export async function recentEmailDispatches({ page = 1, pageSize = 20, email = "" } = {}) {
   const size = Math.min(100, Math.max(1, Number(pageSize) || 20));
   const requested = Math.max(1, Number(page) || 1);
+  const address = String(Array.isArray(email) ? email[0] : email || "").trim().slice(0, 320);
+  const where = address ? { toAddress: { contains: address, mode: "insensitive" } } : undefined;
   try {
-    const total = await prisma.emailDispatchLog.count();
+    const total = await prisma.emailDispatchLog.count({ where });
     const totalPages = Math.max(1, Math.ceil(total / size));
     const current = Math.min(requested, totalPages);
     const rows = await prisma.emailDispatchLog.findMany({
+      where,
       orderBy: { createdAt: "desc" },
       skip: (current - 1) * size,
       take: size,
@@ -168,8 +171,9 @@ export async function recentEmailDispatches({ page = 1, pageSize = 20 } = {}) {
       pageSize: size,
       total,
       totalPages,
+      email: address,
     };
   } catch {
-    return { rows: [], page: 1, pageSize: size, total: 0, totalPages: 1 };
+    return { rows: [], page: 1, pageSize: size, total: 0, totalPages: 1, email: address };
   }
 }
